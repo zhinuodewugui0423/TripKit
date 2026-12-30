@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Background -->
+    <path
+        android:fillColor="#FF1565C0"
+        android:pathData="M24,0 L84,0 A24,24 0 0,1 108,24 L108,84 A24,24 0 0,1 84,108 L24,108 A24,24 0 0,1 0,84 L0,24 A24,24 0 0,1 24,0 Z" />
+
+    <!-- Backpack top handle -->
+    <path
+        android:pathData="M36.5,41 C36.5,36 43,36 43,41"
+        android:strokeColor="#FFFFCC80"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Backpack body -->
+    <path
+        android:fillColor="#FFFF9800"
+        android:pathData="M36,41 L44,41 A3,3 0 0,1 47,44 L47,61 A4,4 0 0,1 43,65 L35,65 A4,4 0 0,1 31,61 L31,46 A5,5 0 0,1 36,41 Z" />
+
+    <!-- Backpack pocket seam -->
+    <path
+        android:pathData="M32.5,51.5 L45.5,51.5"
+        android:strokeColor="#FFFFE0B2"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+
+    <!-- Backpack shoulder strap -->
+    <path
+        android:pathData="M46,44.5 L54.5,46"
+        android:strokeColor="#FFFFCC80"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- Stick figure head -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M58,21.5 A8.5,8.5 0 1,0 58,38.5 A8.5,8.5 0 1,0 58,21.5 Z" />
+
+    <!-- Torso -->
+    <path
+        android:pathData="M56,39.5 L52,63"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.4" />
+
+    <!-- Front arm -->
+    <path
+        android:pathData="M55,45.5 L65.5,52 L73.5,47.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.8" />
+
+    <!-- Back arm holding strap -->
+    <path
+        android:pathData="M54.5,46 L47.5,55.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.8" />
+
+    <!-- Front leg -->
+    <path
+        android:pathData="M52,63 L64,73.5 L71,86"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.2" />
+
+    <!-- Back leg -->
+    <path
+        android:pathData="M52,63 L43.5,74.5 L36.5,86"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.2" />
+
+    <!-- Ground line -->
+    <path
+        android:pathData="M26,89.5 L82,89.5"
+        android:strokeColor="#66FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+
+</vector>

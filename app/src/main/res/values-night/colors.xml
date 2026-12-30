@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_screen">#FF101418</color>
+    <color name="bg_card">#FF1B2028</color>
+    <color name="bg_card_subtle">#FF232A34</color>
+    <color name="bg_tag">#FF262E3A</color>
+    <color name="bg_nav_btn">#1FFFFFFF</color>
+    <color name="bg_badge">#334DA3FF</color>
+    <color name="stroke_card">#22FFFFFF</color>
+    <color name="stroke_subtle">#33FFFFFF</color>
+    <color name="divider_color">#1FFFFFFF</color>
+
+    <color name="text_primary">#FFF0F4F8</color>
+    <color name="text_body">#FFE1E6EC</color>
+    <color name="text_secondary">#FFA0AAB6</color>
+    <color name="text_muted">#FF8B95A1</color>
+    <color name="text_hint">#FF76808C</color>
+    <color name="text_arrow_disabled">#FF4B5563</color>
+
+    <color name="accent_blue">#FF58A6FF</color>
+    <color name="accent_blue_text">#FF79B8FF</color>
+
+    <color name="tag_transport">#FF64B5F6</color>
+    <color name="tag_hotel">#FF81C784</color>
+    <color name="tag_spot">#FFFFAB91</color>
+    <color name="tag_note">#FFCE93D8</color>
+</resources>

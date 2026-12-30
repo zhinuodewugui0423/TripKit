@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TripKit</string>
+    <string name="widget_name">TripKit 行程</string>
+    <string name="widget_name_large">TripKit 行程 (大卡片)</string>
+    <string name="widget_description">TripKit 桌面旅游行程与出行工具看板，支持自由缩放大小</string>
+    <string name="widget_title">TripKit</string>
+    <string name="widget_subtitle">TripKit 行程小组件已就绪</string>
+    <string name="widget_hint">支持 4x2 / 4x4 · 点击刷新时间</string>
+</resources>
