@@ -2,10 +2,12 @@ package com.mytravel.widget
 
 import android.app.TimePickerDialog
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -52,6 +54,16 @@ class MainActivity : AppCompatActivity() {
     private var isMarkdownMode: Boolean = false
     private var isUpdatingEditorText: Boolean = false
     private val expandedCategories: MutableSet<ItemCategory> = mutableSetOf()
+    private val refreshingPlatformKeys: MutableSet<String> = mutableSetOf()
+    private var isPlatformReceiverRegistered: Boolean = false
+
+    private val platformUpdatedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == PlatformQueryWorker.ACTION_PLATFORM_UPDATED) {
+                renderCurrentDayCards()
+            }
+        }
+    }
 
     private enum class ItemCategory { TRANSPORT, SPOT, HOTEL, NOTE }
 
@@ -67,7 +79,8 @@ class MainActivity : AppCompatActivity() {
         val isFlight: Boolean = false,
         val flightCode: String = "",
         val endMinutes: Int? = null,
-        val rawLine: String = ""
+        val rawLine: String = "",
+        val transportLeg: TransportLeg? = null
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,6 +200,27 @@ class MainActivity : AppCompatActivity() {
         applyModeVisuals()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!isPlatformReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                platformUpdatedReceiver,
+                IntentFilter(PlatformQueryWorker.ACTION_PLATFORM_UPDATED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isPlatformReceiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isPlatformReceiverRegistered) {
+            unregisterReceiver(platformUpdatedReceiver)
+            isPlatformReceiverRegistered = false
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -294,6 +328,7 @@ class MainActivity : AppCompatActivity() {
 
         selectedDayIndex = resolveInitialDayIndex(sourceIntent, loadedTrips)
         resetCollapseState()
+        PlatformQueryScheduler.scheduleTodayPlatformQueries(this, loadedTrips)
         renderCurrentDayCards()
     }
 
@@ -313,6 +348,7 @@ class MainActivity : AppCompatActivity() {
         updateUnsavedIndicator()
 
         tvSourceStatus.text = "我的行程 · 共 ${loadedTrips.size} 天"
+        PlatformQueryScheduler.scheduleTodayPlatformQueries(this, loadedTrips)
         renderCurrentDayCards()
         Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show()
     }
@@ -386,6 +422,7 @@ class MainActivity : AppCompatActivity() {
         val accentBlue = ContextCompat.getColor(this, R.color.accent_blue)
         val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
         val textMuted = ContextCompat.getColor(this, R.color.text_muted)
+        val platformBadgeTextColor = ContextCompat.getColor(this, R.color.platform_badge_text)
         val nextUpCard = if (nextUpIndex in cards.indices) cards[nextUpIndex] else null
 
         fun addCardView(card: EditableCard) {
@@ -393,7 +430,10 @@ class MainActivity : AppCompatActivity() {
             val root = itemView.findViewById<View>(R.id.item_root)
             val tvType = itemView.findViewById<TextView>(R.id.tv_place_type)
             val tvName = itemView.findViewById<TextView>(R.id.tv_place_name)
+            val subtitlePlatformRow = itemView.findViewById<View>(R.id.subtitle_platform_row)
             val tvTimeStatus = itemView.findViewById<TextView>(R.id.tv_time_status)
+            val tvPlatformBadge = itemView.findViewById<TextView>(R.id.tv_platform_badge)
+            val btnRefreshPlatform = itemView.findViewById<TextView>(R.id.btn_refresh_platform)
             val tvActionNav = itemView.findViewById<TextView>(R.id.tv_action_nav)
             val btnDelete = itemView.findViewById<TextView>(R.id.btn_delete_item)
             val transportActionsRow = itemView.findViewById<View>(R.id.transport_actions_row)
@@ -430,6 +470,65 @@ class MainActivity : AppCompatActivity() {
             } else {
                 tvTimeStatus.visibility = View.GONE
             }
+
+            // Platform capsule badge + manual refresh button for queryable train legs
+            val leg = card.transportLeg
+            if (card.category == ItemCategory.TRANSPORT && leg != null && PlatformQueryScheduler.isQueryableTrainLeg(leg)) {
+                val legKey = PlatformCache.buildLegKey(day.date, leg)
+                val isRefreshing = legKey in refreshingPlatformKeys
+                val cachedRecord = PlatformCache.get(this, day.date, leg)
+
+                btnRefreshPlatform.visibility = View.VISIBLE
+                btnRefreshPlatform.isEnabled = !isRefreshing
+                btnRefreshPlatform.alpha = if (isRefreshing) 0.45f else 1.0f
+                btnRefreshPlatform.setOnClickListener {
+                    if (legKey in refreshingPlatformKeys) return@setOnClickListener
+                    refreshingPlatformKeys.add(legKey)
+                    renderCurrentDayCards()
+                    PlatformQueryScheduler.fetchNowAsync(this, day.date, leg) { result ->
+                        refreshingPlatformKeys.remove(legKey)
+                        renderCurrentDayCards()
+                        val msg = when (result) {
+                            is YahooTransitPlatformFetcher.FetchResult.Found -> "已查到站台：${result.platform}"
+                            is YahooTransitPlatformFetcher.FetchResult.NotFound -> "未查到站台"
+                            is YahooTransitPlatformFetcher.FetchResult.Error -> "未查到站台（网络异常）"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                when {
+                    isRefreshing -> {
+                        tvPlatformBadge.visibility = View.VISIBLE
+                        tvPlatformBadge.text = "查询中..."
+                        tvPlatformBadge.setBackgroundResource(R.drawable.widget_tag_bg)
+                        tvPlatformBadge.setTextColor(textMuted)
+                    }
+                    cachedRecord?.status == PlatformCache.Status.FOUND && cachedRecord.platform.isNotBlank() -> {
+                        tvPlatformBadge.visibility = View.VISIBLE
+                        tvPlatformBadge.text = cachedRecord.platform
+                        tvPlatformBadge.setBackgroundResource(R.drawable.platform_capsule_bg)
+                        tvPlatformBadge.setTextColor(platformBadgeTextColor)
+                    }
+                    cachedRecord?.status == PlatformCache.Status.NOT_FOUND -> {
+                        tvPlatformBadge.visibility = View.VISIBLE
+                        tvPlatformBadge.text = "未查到站台"
+                        tvPlatformBadge.setBackgroundResource(R.drawable.widget_tag_bg)
+                        tvPlatformBadge.setTextColor(textMuted)
+                    }
+                    else -> {
+                        tvPlatformBadge.visibility = View.GONE
+                    }
+                }
+            } else {
+                tvPlatformBadge.visibility = View.GONE
+                btnRefreshPlatform.visibility = View.GONE
+            }
+
+            val hasSubtitleRow = tvTimeStatus.visibility == View.VISIBLE ||
+                tvPlatformBadge.visibility == View.VISIBLE ||
+                btnRefreshPlatform.visibility == View.VISIBLE
+            subtitlePlatformRow.visibility = if (hasSubtitleRow) View.VISIBLE else View.GONE
 
             itemView.setOnClickListener {
                 showItemEditorDialog(card.category, editIndex = card.indexInCategory)
@@ -542,7 +641,9 @@ class MainActivity : AppCompatActivity() {
         // 1. Transport items
         val transportLines = day.transport.lines().map { it.trim() }.filter { it.isNotEmpty() }
         transportLines.forEachIndexed { idx, line ->
-            val leg = TripParser.parseTransportLeg(line)
+            val parsedLeg = TripParser.parseTransportLeg(line)
+            val cachedPlatform = PlatformCache.getPlatformLabel(this, day.date, parsedLeg)
+            val leg = parsedLeg.copy(platformInfo = cachedPlatform)
             val title = when {
                 leg.origin.isNotEmpty() && leg.destination.isNotEmpty() -> "${leg.origin} → ${leg.destination}"
                 leg.origin.isNotEmpty() -> leg.origin
@@ -570,7 +671,8 @@ class MainActivity : AppCompatActivity() {
                     isFlight = leg.isFlight,
                     flightCode = leg.flightCode,
                     endMinutes = leg.endMinutes,
-                    rawLine = line
+                    rawLine = line,
+                    transportLeg = leg
                 )
             )
         }
@@ -1160,6 +1262,7 @@ class MainActivity : AppCompatActivity() {
         updateUnsavedIndicator()
 
         selectedDayIndex = 0
+        PlatformQueryScheduler.scheduleTodayPlatformQueries(this, loadedTrips)
         renderCurrentDayCards()
         isMarkdownMode = false
         applyModeVisuals()
@@ -1190,6 +1293,7 @@ class MainActivity : AppCompatActivity() {
         tvSourceStatus.text = "我的行程 · 共 ${loadedTrips.size} 天"
         selectedDayIndex = selectedDayIndex.coerceIn(0, loadedTrips.lastIndex)
         updateUnsavedIndicator()
+        PlatformQueryScheduler.scheduleTodayPlatformQueries(this, loadedTrips)
         renderCurrentDayCards()
 
         if (switchToQuick) {

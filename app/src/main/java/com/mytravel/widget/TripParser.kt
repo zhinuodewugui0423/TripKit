@@ -23,7 +23,8 @@ data class TransportLeg(
     val destination: String,
     val isFlight: Boolean,
     val flightCode: String,
-    val endMinutes: Int?
+    val endMinutes: Int?,
+    val platformInfo: String? = null
 )
 
 data class NavPlace(

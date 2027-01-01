@@ -149,6 +149,10 @@ class WidgetPlatformPickerActivity : AppCompatActivity() {
                 }
                 metaParts.add(timeDesc)
             }
+            val cachedPlatform = PlatformCache.getPlatformLabel(this, day.date, leg)
+            if (cachedPlatform != null) {
+                metaParts.add(cachedPlatform)
+            }
             val isPassed = isToday && leg.endMinutes != null && leg.endMinutes < nowMinutes
             if (isPassed) {
                 root.alpha = 0.52f

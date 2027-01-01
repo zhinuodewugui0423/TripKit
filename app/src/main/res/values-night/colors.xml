@@ -24,4 +24,8 @@
     <color name="tag_hotel">#FF81C784</color>
     <color name="tag_spot">#FFFFAB91</color>
     <color name="tag_note">#FFCE93D8</color>
+
+    <color name="platform_badge_bg">#33FF9800</color>
+    <color name="platform_badge_stroke">#66FFB74D</color>
+    <color name="platform_badge_text">#FFFFB74D</color>
 </resources>

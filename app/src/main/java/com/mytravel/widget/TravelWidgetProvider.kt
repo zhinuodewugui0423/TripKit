@@ -22,6 +22,8 @@ open class TravelWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        val trips = TripRepository.load(context).trips
+        PlatformQueryScheduler.scheduleTodayPlatformQueries(context, trips)
         for (appWidgetId in appWidgetIds) {
             updateAppWidget(
                 context = context,
@@ -121,6 +123,28 @@ open class TravelWidgetProvider : AppWidgetProvider() {
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, appWidgetIds)
                 }
                 context.sendBroadcast(updateIntent)
+            }
+        }
+
+        fun refreshAllWidgetsPreserveDay(context: Context) {
+            val providers = listOf(
+                TravelWidgetProvider::class.java,
+                TravelWidgetLargeProvider::class.java
+            )
+            val appWidgetManager = AppWidgetManager.getInstance(context)
+            for (providerClass in providers) {
+                val componentName = ComponentName(context, providerClass)
+                val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
+                if (appWidgetIds.isEmpty()) continue
+                for (id in appWidgetIds) {
+                    updateAppWidget(
+                        context = context,
+                        appWidgetManager = appWidgetManager,
+                        appWidgetId = id,
+                        providerClass = providerClass,
+                        useSavedIndex = true
+                    )
+                }
             }
         }
 
@@ -260,10 +284,15 @@ open class TravelWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(R.id.tv_transport_hint, View.GONE)
                     }
 
-                    val transportDisplay = if (transportLines.size > 1) {
-                        transportLines.joinToString("\n") { "• $it" }
+                    val decoratedLines = transportLines.map { line ->
+                        val leg = TripParser.parseTransportLeg(line)
+                        val platform = PlatformCache.getPlatformLabel(context, day.date, leg)
+                        if (platform != null) "[$platform] $line" else line
+                    }
+                    val transportDisplay = if (decoratedLines.size > 1) {
+                        decoratedLines.joinToString("\n") { "• $it" }
                     } else {
-                        transportLines.first()
+                        decoratedLines.first()
                     }
                     views.setTextViewText(R.id.tv_transport, transportDisplay)
                 } else {
