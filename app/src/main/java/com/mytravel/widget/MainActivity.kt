@@ -9,13 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.GestureDetector
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import kotlin.math.abs
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -41,12 +45,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSourceStatus: TextView
     private lateinit var tvDayBadge: TextView
     private lateinit var tvCurrentDayTitle: TextView
+    private lateinit var btnEditCity: TextView
+    private lateinit var quickDayCard: View
     private lateinit var btnDayPrev: TextView
     private lateinit var btnDayNext: TextView
     private lateinit var navPlacesContainer: LinearLayout
     private lateinit var tvNavEmpty: TextView
     private lateinit var etMarkdown: EditText
     private lateinit var tvUnsavedBadge: TextView
+    private lateinit var daySwipeGestureDetector: GestureDetector
+    private var swipeStartedInQuickCard: Boolean = false
+    private var swipeConsumedThisGesture: Boolean = false
 
     private var loadedTrips: MutableList<DayTrip> = mutableListOf()
     private var selectedDayIndex: Int = 0
@@ -94,6 +103,8 @@ class MainActivity : AppCompatActivity() {
         tvSourceStatus = findViewById(R.id.tv_source_status)
         tvDayBadge = findViewById(R.id.tv_day_badge)
         tvCurrentDayTitle = findViewById(R.id.tv_current_day_title)
+        btnEditCity = findViewById(R.id.btn_edit_city)
+        quickDayCard = findViewById(R.id.quick_day_card)
         btnDayPrev = findViewById(R.id.btn_day_prev)
         btnDayNext = findViewById(R.id.btn_day_next)
         navPlacesContainer = findViewById(R.id.nav_places_container)
@@ -132,33 +143,44 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_import).setOnClickListener { openMarkdownPicker() }
         findViewById<Button>(R.id.btn_save).setOnClickListener { saveEditedMarkdown(switchToQuick = false) }
 
-        // Day navigation + tap header to jump back to today (reset fold state on day switch)
-        btnDayPrev.setOnClickListener {
-            if (loadedTrips.isNotEmpty() && selectedDayIndex > 0) {
-                selectedDayIndex--
-                resetCollapseState()
-                renderCurrentDayCards()
-            }
+        // Day navigation + tap header for day picker + city edit + swipe gesture
+        btnDayPrev.setOnClickListener { switchDayByDelta(-1) }
+        btnDayNext.setOnClickListener { switchDayByDelta(1) }
+        val headerDayArea = findViewById<View>(R.id.btn_jump_today)
+        headerDayArea.setOnClickListener { showDayPickerDialog() }
+        headerDayArea.setOnLongClickListener {
+            showEditCityDialog()
+            true
         }
-        btnDayNext.setOnClickListener {
-            if (loadedTrips.isNotEmpty() && selectedDayIndex < loadedTrips.lastIndex) {
-                selectedDayIndex++
-                resetCollapseState()
-                renderCurrentDayCards()
-            }
-        }
-        findViewById<View>(R.id.btn_jump_today).setOnClickListener {
-            if (loadedTrips.isNotEmpty()) {
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-                val todayIdx = loadedTrips.indexOfFirst { it.date == today }
-                if (todayIdx >= 0) {
-                    selectedDayIndex = todayIdx
-                    resetCollapseState()
-                    renderCurrentDayCards()
-                    Toast.makeText(this, "已回到今日行程", Toast.LENGTH_SHORT).show()
+        btnEditCity.setOnClickListener { showEditCityDialog() }
+
+        val swipeThresholdPx = 72f * resources.displayMetrics.density
+        daySwipeGestureDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onFling(
+                    e1: MotionEvent?,
+                    e2: MotionEvent,
+                    velocityX: Float,
+                    velocityY: Float
+                ): Boolean {
+                    if (isMarkdownMode || !swipeStartedInQuickCard || loadedTrips.size <= 1) return false
+                    val start = e1 ?: return false
+                    val dx = e2.x - start.x
+                    val dy = e2.y - start.y
+                    if (abs(dx) > swipeThresholdPx && abs(dx) > abs(dy) * 1.5f && abs(velocityX) > 250f) {
+                        swipeConsumedThisGesture = true
+                        if (dx < 0) {
+                            switchDayByDelta(1, showBoundaryToast = true)
+                        } else {
+                            switchDayByDelta(-1, showBoundaryToast = true)
+                        }
+                        return true
+                    }
+                    return false
                 }
             }
-        }
+        )
 
         // 1-Tap Thumb-Zone Quick Toolkit Bar
         findViewById<View>(R.id.btn_tool_convenience).setOnClickListener {
@@ -269,6 +291,204 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!isMarkdownMode && loadedTrips.size > 1 && ::daySwipeGestureDetector.isInitialized) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                swipeConsumedThisGesture = false
+                val rect = Rect()
+                quickDayCard.getGlobalVisibleRect(rect)
+                swipeStartedInQuickCard = rect.contains(ev.rawX.toInt(), ev.rawY.toInt())
+            }
+            if (swipeStartedInQuickCard) {
+                daySwipeGestureDetector.onTouchEvent(ev)
+                if (swipeConsumedThisGesture && ev.actionMasked == MotionEvent.ACTION_UP) {
+                    val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    swipeConsumedThisGesture = false
+                    swipeStartedInQuickCard = false
+                    return true
+                }
+            }
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                swipeStartedInQuickCard = false
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun switchDayByDelta(delta: Int, showBoundaryToast: Boolean = false) {
+        if (loadedTrips.isEmpty()) return
+        val target = selectedDayIndex + delta
+        if (target in loadedTrips.indices) {
+            selectedDayIndex = target
+            resetCollapseState()
+            renderCurrentDayCards()
+        } else if (showBoundaryToast) {
+            val tip = if (delta < 0) "已经是第一天了" else "已经是最后一天了"
+            Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showDayPickerDialog() {
+        if (loadedTrips.isEmpty()) return
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val todayIdx = loadedTrips.indexOfFirst { it.date == today }
+
+        val labels = mutableListOf<String>()
+        val targetIndices = mutableListOf<Int>()
+
+        if (todayIdx >= 0) {
+            val todayTrip = loadedTrips[todayIdx]
+            val todayCity = if (todayTrip.city.isNotEmpty()) " ${todayTrip.city}" else ""
+            labels.add("📍 回到今天（${todayTrip.date}$todayCity）")
+            targetIndices.add(todayIdx)
+        }
+
+        loadedTrips.forEachIndexed { idx, day ->
+            val citySuffix = if (day.city.isNotEmpty()) " ${day.city}" else ""
+            val currentMark = if (idx == selectedDayIndex) "  ✓" else ""
+            labels.add("Day ${idx + 1} · ${day.date}$citySuffix$currentMark")
+            targetIndices.add(idx)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("选择行程日期（共 ${loadedTrips.size} 天）")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val targetIdx = targetIndices.getOrNull(which) ?: return@setItems
+                selectedDayIndex = targetIdx
+                resetCollapseState()
+                renderCurrentDayCards()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showEditCityDialog() {
+        if (loadedTrips.isEmpty()) {
+            Toast.makeText(this, "请先生成或添加行程日期", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val day = loadedTrips[selectedDayIndex]
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (12 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV / 2)
+        }
+        val etCity = EditText(this).apply {
+            hint = "例如：东京、河口湖、京都"
+            setText(day.city)
+            setSelection(text.length)
+            isSingleLine = true
+        }
+        container.addView(etCity)
+
+        AlertDialog.Builder(this)
+            .setTitle("修改当天城市（${day.date}）")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                val newCity = etCity.text.toString().trim()
+                loadedTrips[selectedDayIndex] = day.copy(city = newCity)
+                commitTripsAndSync("已更新城市名并同步小组件")
+            }
+            .show()
+    }
+
+    private fun showAddDayDialog() {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val defaultDate = if (loadedTrips.isNotEmpty()) {
+            val lastDate = loadedTrips.last().date
+            try {
+                val parsed = sdf.parse(lastDate)
+                val cal = Calendar.getInstance()
+                if (parsed != null) {
+                    cal.time = parsed
+                    cal.add(Calendar.DAY_OF_MONTH, 1)
+                }
+                sdf.format(cal.time)
+            } catch (_: Exception) {
+                sdf.format(Date())
+            }
+        } else {
+            sdf.format(Date())
+        }
+
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (12 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV / 2)
+        }
+        val etDate = EditText(this).apply {
+            hint = "日期，格式 YYYY-MM-DD"
+            setText(defaultDate)
+            setSelection(text.length)
+            isSingleLine = true
+        }
+        val etCity = EditText(this).apply {
+            hint = "城市名（选填，如 东京、箱根）"
+            isSingleLine = true
+        }
+        container.addView(etDate)
+        container.addView(etCity)
+
+        AlertDialog.Builder(this)
+            .setTitle("添加一天行程")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("添加") { _, _ ->
+                val dateStr = etDate.text.toString().trim()
+                if (!Regex("""^\d{4}-\d{2}-\d{2}$""").matches(dateStr)) {
+                    Toast.makeText(this, "日期格式需为 YYYY-MM-DD", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val cityStr = etCity.text.toString().trim()
+                val newDay = DayTrip(
+                    date = dateStr,
+                    city = cityStr,
+                    transport = "",
+                    hotel = "",
+                    spots = emptyList(),
+                    note = ""
+                )
+                val insertIdx = loadedTrips.indexOfFirst { it.date > dateStr }
+                if (insertIdx >= 0) {
+                    loadedTrips.add(insertIdx, newDay)
+                    selectedDayIndex = insertIdx
+                } else {
+                    loadedTrips.add(newDay)
+                    selectedDayIndex = loadedTrips.lastIndex
+                }
+                resetCollapseState()
+                commitTripsAndSync("已添加 $dateStr 行程并同步小组件")
+            }
+            .show()
+    }
+
+    private fun confirmDeleteCurrentDay() {
+        if (loadedTrips.size <= 1) {
+            Toast.makeText(this, "至少保留 1 天行程，无法删除", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val day = loadedTrips[selectedDayIndex]
+        val title = if (day.city.isNotEmpty()) "${day.date} ${day.city}" else day.date
+        AlertDialog.Builder(this)
+            .setTitle("删除当天行程？")
+            .setMessage("$title\n该天下的所有交通、酒店、景点与备注将被一并删除。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认删除") { _, _ ->
+                loadedTrips.removeAt(selectedDayIndex)
+                selectedDayIndex = selectedDayIndex.coerceIn(0, loadedTrips.lastIndex)
+                resetCollapseState()
+                commitTripsAndSync("已删除 $title 并同步小组件")
+            }
+            .show()
+    }
+
     private fun applyModeVisuals() {
         val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
         if (isMarkdownMode) {
@@ -276,14 +496,14 @@ class MainActivity : AppCompatActivity() {
             markdownModeContainer.visibility = View.VISIBLE
             tabModeMarkdown.setBackgroundResource(R.drawable.btn_primary_bg)
             tabModeMarkdown.setTextColor(Color.WHITE)
-            tabModeQuick.background = null
+            tabModeQuick.setBackgroundResource(R.drawable.app_tab_inactive_bg)
             tabModeQuick.setTextColor(textSecondary)
         } else {
             markdownModeContainer.visibility = View.GONE
             quickModeContainer.visibility = View.VISIBLE
             tabModeQuick.setBackgroundResource(R.drawable.btn_primary_bg)
             tabModeQuick.setTextColor(Color.WHITE)
-            tabModeMarkdown.background = null
+            tabModeMarkdown.setBackgroundResource(R.drawable.app_tab_inactive_bg)
             tabModeMarkdown.setTextColor(textSecondary)
         }
     }
@@ -295,10 +515,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun showManageMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, MENU_ID_PICK_DATES, 0, "📅 选择日期生成行程模板")
-        popup.menu.add(0, MENU_ID_IMPORT_MD, 1, "📂 导入本地 .md 文件")
+        popup.menu.add(0, MENU_ID_ADD_DAY, 0, "➕ 添加一天行程")
+        popup.menu.add(0, MENU_ID_DELETE_DAY, 1, "🗑️ 删除当前天")
+        popup.menu.add(0, MENU_ID_PICK_DATES, 2, "📅 选择日期生成行程模板")
+        popup.menu.add(0, MENU_ID_IMPORT_MD, 3, "📂 导入本地 .md 文件")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                MENU_ID_ADD_DAY -> {
+                    showAddDayDialog()
+                    true
+                }
+                MENU_ID_DELETE_DAY -> {
+                    confirmDeleteCurrentDay()
+                    true
+                }
                 MENU_ID_PICK_DATES -> {
                     showDateRangePicker()
                     true
@@ -379,6 +609,7 @@ class MainActivity : AppCompatActivity() {
         if (loadedTrips.isEmpty()) {
             tvDayBadge.text = "暂无行程"
             tvCurrentDayTitle.text = "点右上角「⋮」生成日期模板"
+            btnEditCity.visibility = View.GONE
             tvNavEmpty.visibility = View.VISIBLE
             btnDayPrev.setTextColor(disabledColor)
             btnDayNext.setTextColor(disabledColor)
@@ -392,13 +623,14 @@ class MainActivity : AppCompatActivity() {
         val todayExists = loadedTrips.any { it.date == today }
 
         tvDayBadge.text = when {
-            isToday -> "今日行程 · ${selectedDayIndex + 1}/${loadedTrips.size}"
-            todayExists -> "第 ${selectedDayIndex + 1}/${loadedTrips.size} 天 · 点此回今天"
-            else -> "行程预览 · ${selectedDayIndex + 1}/${loadedTrips.size}"
+            isToday -> "今日行程 · ${selectedDayIndex + 1}/${loadedTrips.size} ▾"
+            todayExists -> "第 ${selectedDayIndex + 1}/${loadedTrips.size} 天 ▾"
+            else -> "行程预览 · ${selectedDayIndex + 1}/${loadedTrips.size} ▾"
         }
 
         val title = if (day.city.isNotEmpty()) "${day.date} ${day.city}" else day.date
         tvCurrentDayTitle.text = title
+        btnEditCity.visibility = View.VISIBLE
 
         btnDayPrev.setTextColor(if (selectedDayIndex > 0) activeColor else disabledColor)
         btnDayNext.setTextColor(if (selectedDayIndex < loadedTrips.lastIndex) activeColor else disabledColor)
@@ -435,6 +667,7 @@ class MainActivity : AppCompatActivity() {
             val tvPlatformBadge = itemView.findViewById<TextView>(R.id.tv_platform_badge)
             val btnRefreshPlatform = itemView.findViewById<TextView>(R.id.btn_refresh_platform)
             val tvActionNav = itemView.findViewById<TextView>(R.id.tv_action_nav)
+            val btnEdit = itemView.findViewById<TextView>(R.id.btn_edit_item)
             val btnDelete = itemView.findViewById<TextView>(R.id.btn_delete_item)
             val transportActionsRow = itemView.findViewById<View>(R.id.transport_actions_row)
             val btnGoOrigin = itemView.findViewById<TextView>(R.id.btn_go_origin)
@@ -456,13 +689,21 @@ class MainActivity : AppCompatActivity() {
             if (isPassed) {
                 root.alpha = 0.52f
                 tvTimeStatus.visibility = View.VISIBLE
-                tvTimeStatus.text = if (card.subtitle.isNotEmpty()) "已过 · ${card.subtitle}" else "已过时间"
+                tvTimeStatus.text = if (card.category == ItemCategory.TRANSPORT) {
+                    if (card.subtitle.isNotEmpty()) "已到达 · ${card.subtitle}" else "已到达/已结束"
+                } else {
+                    if (card.subtitle.isNotEmpty()) "已过 · ${card.subtitle}" else "已过时间"
+                }
                 tvTimeStatus.setTextColor(textMuted)
             } else if (isNextUp) {
-                root.setBackgroundResource(R.drawable.btn_secondary_bg)
-                tvTimeStatus.visibility = View.VISIBLE
-                tvTimeStatus.text = if (card.subtitle.isNotEmpty()) "▶ 下一站 · ${card.subtitle}" else "▶ 下一站"
-                tvTimeStatus.setTextColor(accentBlue)
+                root.setBackgroundResource(R.drawable.app_btn_secondary_bg)
+                if (card.subtitle.isNotEmpty()) {
+                    tvTimeStatus.visibility = View.VISIBLE
+                    tvTimeStatus.text = card.subtitle
+                    tvTimeStatus.setTextColor(accentBlue)
+                } else {
+                    tvTimeStatus.visibility = View.GONE
+                }
             } else if (card.subtitle.isNotEmpty()) {
                 tvTimeStatus.visibility = View.VISIBLE
                 tvTimeStatus.text = card.subtitle
@@ -490,10 +731,11 @@ class MainActivity : AppCompatActivity() {
                         renderCurrentDayCards()
                         val msg = when (result) {
                             is YahooTransitPlatformFetcher.FetchResult.Found -> "已查到站台：${result.platform}"
-                            is YahooTransitPlatformFetcher.FetchResult.NotFound -> "未查到站台"
-                            is YahooTransitPlatformFetcher.FetchResult.Error -> "未查到站台（网络异常）"
+                            is YahooTransitPlatformFetcher.FetchResult.NotFound ->
+                                if (result.reason.isNotBlank()) "未查到站台：${result.reason}" else "未查到站台"
+                            is YahooTransitPlatformFetcher.FetchResult.Error -> "网络异常：${result.message}"
                         }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
                 }
 
@@ -530,8 +772,13 @@ class MainActivity : AppCompatActivity() {
                 btnRefreshPlatform.visibility == View.VISIBLE
             subtitlePlatformRow.visibility = if (hasSubtitleRow) View.VISIBLE else View.GONE
 
-            itemView.setOnClickListener {
+            btnEdit.setOnClickListener {
                 showItemEditorDialog(card.category, editIndex = card.indexInCategory)
+            }
+
+            itemView.setOnLongClickListener {
+                showItemEditorDialog(card.category, editIndex = card.indexInCategory)
+                true
             }
 
             btnDelete.setOnClickListener {
@@ -545,8 +792,19 @@ class MainActivity : AppCompatActivity() {
                 if (card.navQuery.isNotEmpty()) {
                     btnGoOrigin.visibility = View.VISIBLE
                     btnGoOrigin.setOnClickListener { openGoogleMapsNavigation(card.navQuery) }
+                    itemView.isClickable = true
+                    itemView.setOnClickListener { openGoogleMapsNavigation(card.navQuery) }
                 } else {
                     btnGoOrigin.visibility = View.GONE
+                    if (card.isFlight) {
+                        itemView.isClickable = true
+                        itemView.setOnClickListener {
+                            openUmetripForFlight(FlightAction(card.flightCode, card.navQuery))
+                        }
+                    } else {
+                        itemView.isClickable = false
+                        itemView.setOnClickListener(null)
+                    }
                 }
 
                 if (card.isFlight) {
@@ -568,10 +826,14 @@ class MainActivity : AppCompatActivity() {
             } else if (card.category == ItemCategory.NOTE || card.navQuery.isEmpty()) {
                 tvActionNav.visibility = View.GONE
                 transportActionsRow.visibility = View.GONE
+                itemView.isClickable = false
+                itemView.setOnClickListener(null)
             } else {
                 tvActionNav.visibility = View.VISIBLE
                 transportActionsRow.visibility = View.GONE
                 tvActionNav.setOnClickListener { openGoogleMapsNavigation(card.navQuery) }
+                itemView.isClickable = true
+                itemView.setOnClickListener { openGoogleMapsNavigation(card.navQuery) }
             }
 
             navPlacesContainer.addView(itemView)
@@ -585,7 +847,9 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setTextColor(accentBlue)
                 gravity = android.view.Gravity.CENTER
-                setBackgroundResource(R.drawable.widget_tag_bg)
+                setBackgroundResource(R.drawable.app_collapse_toggle_bg)
+                isClickable = true
+                isFocusable = true
                 setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -694,16 +958,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // 3. Spot items
-        day.spots.map { it.trim() }.filter { it.isNotEmpty() }.forEachIndexed { idx, spot ->
+        // 3. Spot items (with unified expiration rules: range end / min(start+90m, nextSpotStart) / null if untimed)
+        val cleanedSpots = day.spots.map { it.trim() }.filter { it.isNotEmpty() }
+        val spotEndMinutesList = TripParser.computeSpotEndMinutes(cleanedSpots)
+        cleanedSpots.forEachIndexed { idx, spot ->
             val (timeStr, restName) = TripParser.extractSpotTimeAndName(spot)
             val navName = TripParser.cleanPlaceNameForNav(spot)
-            val spotMin = timeStr.takeIf { it.contains(":") }?.let {
-                val p = it.split(":")
-                val h = p[0].toIntOrNull()
-                val m = p[1].toIntOrNull()
-                if (h != null && m != null) h * 60 + m else null
-            }
             result.add(
                 EditableCard(
                     category = ItemCategory.SPOT,
@@ -713,7 +973,7 @@ class MainActivity : AppCompatActivity() {
                     subtitle = if (timeStr.isNotEmpty()) "$timeStr 游览" else "",
                     navQuery = navName,
                     departTime = timeStr,
-                    endMinutes = spotMin,
+                    endMinutes = spotEndMinutesList[idx],
                     rawLine = spot
                 )
             )
@@ -1367,6 +1627,8 @@ class MainActivity : AppCompatActivity() {
         private const val REQUEST_CODE_OPEN_TRIP_MD = 1001
         private const val MENU_ID_PICK_DATES = 3001
         private const val MENU_ID_IMPORT_MD = 3002
+        private const val MENU_ID_ADD_DAY = 3003
+        private const val MENU_ID_DELETE_DAY = 3004
         private const val COLLAPSE_THRESHOLD = 1
         private const val PREFS_TRIPKIT = "tripkit_prefs"
         private const val KEY_JPY_RATE_INDEX = "jpy_rate_index"

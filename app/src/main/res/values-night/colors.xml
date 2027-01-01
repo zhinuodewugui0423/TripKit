@@ -28,4 +28,7 @@
     <color name="platform_badge_bg">#33FF9800</color>
     <color name="platform_badge_stroke">#66FFB74D</color>
     <color name="platform_badge_text">#FFFFB74D</color>
+
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+    <color name="ripple_color">#2EFFFFFF</color>
 </resources>

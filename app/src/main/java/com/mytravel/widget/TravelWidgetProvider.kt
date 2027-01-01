@@ -9,11 +9,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 open class TravelWidgetProvider : AppWidgetProvider() {
 
@@ -86,6 +88,39 @@ open class TravelWidgetProvider : AppWidgetProvider() {
                     )
                 }
             }
+            ACTION_REFRESH_PLATFORM -> {
+                val dayDate = intent.getStringExtra(EXTRA_DAY_DATE).orEmpty()
+                val rawLine = intent.getStringExtra(EXTRA_RAW_LINE).orEmpty()
+                if (dayDate.isBlank() || rawLine.isBlank()) return
+
+                val leg = TripParser.parseTransportLeg(rawLine)
+                if (!PlatformQueryScheduler.isQueryableTrainLeg(leg)) return
+
+                val legKey = PlatformCache.buildLegKey(dayDate, leg)
+                if (!refreshingLegKeys.add(legKey)) {
+                    Toast.makeText(context.applicationContext, "正在查询站台，请稍候...", Toast.LENGTH_SHORT).show()
+                    return
+                }
+
+                val appContext = context.applicationContext
+                refreshAllWidgetsPreserveDay(appContext)
+                val pendingResult = goAsync()
+                PlatformQueryScheduler.fetchNowAsync(appContext, dayDate, leg) { result ->
+                    try {
+                        refreshingLegKeys.remove(legKey)
+                        refreshAllWidgetsPreserveDay(appContext)
+                        val msg = when (result) {
+                            is YahooTransitPlatformFetcher.FetchResult.Found -> "已查到站台：${result.platform}"
+                            is YahooTransitPlatformFetcher.FetchResult.NotFound ->
+                                if (result.reason.isNotBlank()) "未查到站台：${result.reason}" else "未查到站台"
+                            is YahooTransitPlatformFetcher.FetchResult.Error -> "网络异常：${result.message}"
+                        }
+                        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
             else -> super.onReceive(context, intent)
         }
     }
@@ -104,6 +139,12 @@ open class TravelWidgetProvider : AppWidgetProvider() {
         const val ACTION_PREV_DAY = "com.mytravel.widget.ACTION_PREV_DAY"
         const val ACTION_NEXT_DAY = "com.mytravel.widget.ACTION_NEXT_DAY"
         const val ACTION_REFRESH = "com.mytravel.widget.ACTION_REFRESH"
+        const val ACTION_REFRESH_PLATFORM = "com.mytravel.widget.ACTION_REFRESH_PLATFORM"
+
+        private const val EXTRA_DAY_DATE = "extra_day_date"
+        private const val EXTRA_RAW_LINE = "extra_raw_line"
+
+        private val refreshingLegKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         fun refreshAllWidgets(context: Context) {
             val providers = listOf(
@@ -252,31 +293,32 @@ open class TravelWidgetProvider : AppWidgetProvider() {
             views.setTextColor(R.id.btn_next, if (index < trips.lastIndex) activeColor else disabledColor)
             views.setViewVisibility(R.id.tv_empty, View.GONE)
 
-            // Transport with subtle reassurance hint when past trains are auto-hidden
+            val now = Calendar.getInstance()
+            val nowMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+            val isToday = (day.date == today)
+
+            // Transport (max 2 upcoming trains, expires after arrival time or depart + 1h)
             if (day.transport.isNotEmpty()) {
-                val now = Calendar.getInstance()
-                val nowMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-                val isToday = (day.date == today)
                 val allLines = day.transport.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 val transportLines = TripParser.selectWidgetTransportLines(
                     transport = day.transport,
                     isToday = isToday,
                     nowMinutes = nowMinutes,
-                    maxCount = 4
+                    maxCount = 2
                 )
                 if (transportLines.isNotEmpty()) {
                     views.setViewVisibility(R.id.row_transport, View.VISIBLE)
-                    if (isToday && allLines.size > 1) {
+                    if (isToday && allLines.isNotEmpty()) {
                         val passedCount = allLines.count { line ->
                             val endMin = TripParser.extractTransportEndMinutes(line)
                             endMin != null && endMin < nowMinutes
                         }
                         if (passedCount in 1 until allLines.size) {
                             views.setViewVisibility(R.id.tv_transport_hint, View.VISIBLE)
-                            views.setTextViewText(R.id.tv_transport_hint, "已自动隐藏 $passedCount 班已过车次")
+                            views.setTextViewText(R.id.tv_transport_hint, "已自动隐藏 $passedCount 班已到达车次")
                         } else if (passedCount == allLines.size) {
                             views.setViewVisibility(R.id.tv_transport_hint, View.VISIBLE)
-                            views.setTextViewText(R.id.tv_transport_hint, "今日车次均已过时间，保留末段")
+                            views.setTextViewText(R.id.tv_transport_hint, "今日交通已全部结束")
                         } else {
                             views.setViewVisibility(R.id.tv_transport_hint, View.GONE)
                         }
@@ -284,17 +326,109 @@ open class TravelWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(R.id.tv_transport_hint, View.GONE)
                     }
 
-                    val decoratedLines = transportLines.map { line ->
-                        val leg = TripParser.parseTransportLeg(line)
-                        val platform = PlatformCache.getPlatformLabel(context, day.date, leg)
-                        if (platform != null) "[$platform] $line" else line
+                    val rowIds = intArrayOf(
+                        R.id.transport_item_0,
+                        R.id.transport_item_1
+                    )
+                    val serviceIds = intArrayOf(
+                        R.id.tv_transport_service_0,
+                        R.id.tv_transport_service_1
+                    )
+                    val detailIds = intArrayOf(
+                        R.id.tv_transport_detail_0,
+                        R.id.tv_transport_detail_1
+                    )
+                    val platformIds = intArrayOf(
+                        R.id.tv_transport_platform_0,
+                        R.id.tv_transport_platform_1
+                    )
+                    val refreshBtnIds = intArrayOf(
+                        R.id.btn_transport_refresh_0,
+                        R.id.btn_transport_refresh_1
+                    )
+                    val platformTextColor = ContextCompat.getColor(context, R.color.platform_badge_text)
+                    val mutedTextColor = ContextCompat.getColor(context, R.color.text_muted)
+
+                    for (i in rowIds.indices) {
+                        val line = transportLines.getOrNull(i)
+                        if (line != null) {
+                            views.setViewVisibility(rowIds[i], View.VISIBLE)
+                            val leg = TripParser.parseTransportLeg(line)
+
+                            val timePart = when {
+                                leg.departTime.isNotEmpty() && leg.arriveTime.isNotEmpty() ->
+                                    "${leg.departTime}-${leg.arriveTime}"
+                                leg.departTime.isNotEmpty() -> leg.departTime
+                                else -> ""
+                            }
+                            val routePart = when {
+                                leg.origin.isNotEmpty() && leg.destination.isNotEmpty() ->
+                                    "${leg.origin}→${leg.destination}"
+                                leg.origin.isNotEmpty() -> leg.origin
+                                leg.destination.isNotEmpty() -> leg.destination
+                                else -> ""
+                            }
+                            val detailLine = listOf(timePart, routePart)
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" ")
+
+                            if (leg.serviceName.isNotEmpty()) {
+                                views.setViewVisibility(serviceIds[i], View.VISIBLE)
+                                views.setTextViewText(serviceIds[i], leg.serviceName)
+                                if (detailLine.isNotEmpty()) {
+                                    views.setViewVisibility(detailIds[i], View.VISIBLE)
+                                    views.setTextViewText(detailIds[i], detailLine)
+                                } else {
+                                    views.setViewVisibility(detailIds[i], View.GONE)
+                                }
+                            } else {
+                                views.setViewVisibility(serviceIds[i], View.GONE)
+                                views.setViewVisibility(detailIds[i], View.VISIBLE)
+                                views.setTextViewText(detailIds[i], detailLine.ifEmpty { line })
+                            }
+
+                            val legKey = PlatformCache.buildLegKey(day.date, leg)
+                            val isRefreshing = legKey in refreshingLegKeys
+                            val platform = PlatformCache.getPlatformLabel(context, day.date, leg)
+
+                            when {
+                                isRefreshing -> {
+                                    views.setViewVisibility(platformIds[i], View.VISIBLE)
+                                    views.setTextViewText(platformIds[i], "查询中...")
+                                    views.setInt(platformIds[i], "setBackgroundResource", R.drawable.widget_tag_bg)
+                                    views.setTextColor(platformIds[i], mutedTextColor)
+                                }
+                                platform != null -> {
+                                    views.setViewVisibility(platformIds[i], View.VISIBLE)
+                                    views.setTextViewText(platformIds[i], platform)
+                                    views.setInt(platformIds[i], "setBackgroundResource", R.drawable.platform_capsule_bg)
+                                    views.setTextColor(platformIds[i], platformTextColor)
+                                }
+                                else -> {
+                                    views.setViewVisibility(platformIds[i], View.GONE)
+                                }
+                            }
+
+                            if (PlatformQueryScheduler.isQueryableTrainLeg(leg)) {
+                                views.setViewVisibility(refreshBtnIds[i], View.VISIBLE)
+                                views.setOnClickPendingIntent(
+                                    refreshBtnIds[i],
+                                    buildRefreshPlatformPendingIntent(
+                                        context = context,
+                                        appWidgetId = appWidgetId,
+                                        providerClass = providerClass,
+                                        dayDate = day.date,
+                                        rawLine = line,
+                                        rowIndex = i
+                                    )
+                                )
+                            } else {
+                                views.setViewVisibility(refreshBtnIds[i], View.GONE)
+                            }
+                        } else {
+                            views.setViewVisibility(rowIds[i], View.GONE)
+                        }
                     }
-                    val transportDisplay = if (decoratedLines.size > 1) {
-                        decoratedLines.joinToString("\n") { "• $it" }
-                    } else {
-                        decoratedLines.first()
-                    }
-                    views.setTextViewText(R.id.tv_transport, transportDisplay)
                 } else {
                     views.setViewVisibility(R.id.row_transport, View.GONE)
                 }
@@ -310,8 +444,17 @@ open class TravelWidgetProvider : AppWidgetProvider() {
             }
 
             if (day.spots.isNotEmpty()) {
-                views.setViewVisibility(R.id.row_spots, View.VISIBLE)
-                views.setTextViewText(R.id.tv_spots, day.spots.joinToString("\n") { "• $it" })
+                val visibleSpots = TripParser.selectWidgetSpotLines(
+                    spots = day.spots,
+                    isToday = isToday,
+                    nowMinutes = nowMinutes
+                )
+                if (visibleSpots.isNotEmpty()) {
+                    views.setViewVisibility(R.id.row_spots, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_spots, visibleSpots.joinToString("\n") { "• $it" })
+                } else {
+                    views.setViewVisibility(R.id.row_spots, View.GONE)
+                }
             } else {
                 views.setViewVisibility(R.id.row_spots, View.GONE)
             }
@@ -373,7 +516,29 @@ open class TravelWidgetProvider : AppWidgetProvider() {
             }
             return PendingIntent.getBroadcast(
                 context,
-                appWidgetId * 10 + codeOffset,
+                appWidgetId * 20 + codeOffset,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun buildRefreshPlatformPendingIntent(
+            context: Context,
+            appWidgetId: Int,
+            providerClass: Class<out TravelWidgetProvider>,
+            dayDate: String,
+            rawLine: String,
+            rowIndex: Int
+        ): PendingIntent {
+            val intent = Intent(context, providerClass).apply {
+                action = ACTION_REFRESH_PLATFORM
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                putExtra(EXTRA_DAY_DATE, dayDate)
+                putExtra(EXTRA_RAW_LINE, rawLine)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                appWidgetId * 20 + 10 + rowIndex,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -394,7 +559,7 @@ open class TravelWidgetProvider : AppWidgetProvider() {
             }
             return PendingIntent.getActivity(
                 context,
-                appWidgetId * 10 + 4,
+                appWidgetId * 20 + 4,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -420,7 +585,7 @@ open class TravelWidgetProvider : AppWidgetProvider() {
             }
             return PendingIntent.getActivity(
                 context,
-                appWidgetId * 10 + codeOffset,
+                appWidgetId * 20 + codeOffset,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
